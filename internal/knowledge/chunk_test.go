@@ -218,7 +218,7 @@ func TestChunkDiff_Boundaries(t *testing.T) {
 // TestChunkDiff_PathInference exercises inferTaskTypeFromPath through
 // ChunkDiff. "test" matches only on a boundary (_test suffix, test_ prefix,
 // test/tests directory or file stem); "latest"/"contest" are not tests.
-// arch/design/error/fix still use substring matching (out of scope here).
+// arch/design/error/fix also match on word boundaries (prefix is not fix).
 func TestChunkDiff_PathInference(t *testing.T) {
 	tests := []struct {
 		path string
