@@ -4,9 +4,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"reflect"
 	"regexp"
-	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -47,37 +46,39 @@ func expandEnvString(s string, missing *[]string) string {
 	})
 }
 
-// expandEnvValue walks v and expands ${VAR} in every string field, including
-// strings nested in structs, pointers, slices and map values. Map keys are not
-// expanded.
-func expandEnvValue(v reflect.Value, missing *[]string) {
-	switch v.Kind() {
-	case reflect.String:
-		if v.CanSet() {
-			v.SetString(expandEnvString(v.String(), missing))
-		}
-	case reflect.Ptr, reflect.Interface:
-		if !v.IsNil() {
-			expandEnvValue(v.Elem(), missing)
-		}
-	case reflect.Struct:
-		for i := 0; i < v.NumField(); i++ {
-			expandEnvValue(v.Field(i), missing)
-		}
-	case reflect.Slice, reflect.Array:
-		for i := 0; i < v.Len(); i++ {
-			expandEnvValue(v.Index(i), missing)
-		}
-	case reflect.Map:
-		keys := v.MapKeys()
-		sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
-		for _, k := range keys {
-			elem := reflect.New(v.Type().Elem()).Elem()
-			elem.Set(v.MapIndex(k))
-			expandEnvValue(elem, missing)
-			v.SetMapIndex(k, elem)
+// expandEnvNode walks the parsed YAML tree and expands ${VAR} in every scalar
+// (map keys included). A plain (unquoted, untagged) scalar whose expanded
+// value looks like a number or bool has its tag cleared so it is re-resolved:
+// ${PORT:-9000} then decodes into an int field. Everything else stays a
+// string, so values such as "~" or "null" are not turned into YAML nulls.
+func expandEnvNode(n *yaml.Node, missing *[]string) {
+	if n == nil {
+		return
+	}
+	if n.Kind == yaml.ScalarNode {
+		v := expandEnvString(n.Value, missing)
+		if v != n.Value {
+			n.Value = v
+			plain := n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle|yaml.TaggedStyle) == 0
+			if plain && looksScalarTyped(v) {
+				n.Tag = ""
+			}
 		}
 	}
+	for _, c := range n.Content {
+		expandEnvNode(c, missing)
+	}
+}
+
+func looksScalarTyped(v string) bool {
+	if v == "true" || v == "false" {
+		return true
+	}
+	if _, err := strconv.ParseInt(v, 0, 64); err == nil {
+		return true
+	}
+	_, err := strconv.ParseFloat(v, 64)
+	return err == nil
 }
 
 type Config struct {
@@ -212,16 +213,23 @@ func Load(path string) (*Config, error) {
 
 	// Defaults first so an omitted or partial scorer: keeps the rest (#274).
 	cfg := Config{Scorer: knowledge.DefaultScorerConfig()}
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
 		return nil, fmt.Errorf("config %s: parse: %w", path, err)
 	}
 
-	// Expand ${ENV_VAR} placeholders in string fields after parsing, so values
-	// containing YAML-special characters survive intact.
+	// Expand ${ENV_VAR} placeholders on parsed scalar nodes before decoding, so
+	// values containing YAML-special characters survive intact and numeric
+	// fields can take ${VAR}.
 	var missing []string
-	expandEnvValue(reflect.ValueOf(&cfg), &missing)
+	expandEnvNode(&root, &missing)
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("config %s: unset env var(s): %s", path, strings.Join(missing, ", "))
+	}
+	if root.Kind != 0 {
+		if err := root.Decode(&cfg); err != nil {
+			return nil, fmt.Errorf("config %s: parse: %w", path, err)
+		}
 	}
 	return &cfg, nil
 }

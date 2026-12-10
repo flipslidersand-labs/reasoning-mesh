@@ -419,3 +419,37 @@ func TestLoad_EnvExpandsMapValues(t *testing.T) {
 		t.Fatalf("got %q", cfg.Ollama.Models["router"])
 	}
 }
+
+// Numeric fields must accept ${VAR} and ${VAR:-default}.
+func TestLoad_EnvInNumericFields(t *testing.T) {
+	os.Unsetenv("RM_TEST_UNSET_PORT")
+	t.Setenv("RM_TEST_DIM", "768")
+	path := t.TempDir() + "/config.yaml"
+	y := "server:\n  port: ${RM_TEST_UNSET_PORT:-9000}\nembedder:\n  dim: ${RM_TEST_DIM}\nscorer:\n  alpha: ${RM_TEST_UNSET_PORT:-0.5}\n"
+	if err := os.WriteFile(path, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.Port != 9000 || cfg.Embedder.Dim != 768 || cfg.Scorer.Alpha != 0.5 {
+		t.Fatalf("got port=%d dim=%d alpha=%v", cfg.Server.Port, cfg.Embedder.Dim, cfg.Scorer.Alpha)
+	}
+}
+
+func TestLoad_EnvExpandsMapKeys(t *testing.T) {
+	t.Setenv("RM_TEST_KEY", "router")
+	path := t.TempDir() + "/config.yaml"
+	y := "ollama:\n  models:\n    ${RM_TEST_KEY}: m:1b\n"
+	if err := os.WriteFile(path, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Ollama.Models["router"] != "m:1b" {
+		t.Fatalf("got %v", cfg.Ollama.Models)
+	}
+}
