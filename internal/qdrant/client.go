@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/validate"
@@ -38,14 +39,21 @@ func NewWithTimeout(endpoint string, timeout time.Duration) *Client {
 }
 
 // apiKeyTransport adds Qdrant's api-key header to every request.
+// The key is sent only to host (the configured endpoint), so a redirect to
+// another host does not leak it.
 type apiKeyTransport struct {
 	key  string
+	host string
 	next http.RoundTripper
 }
 
 func (t apiKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context()) // RoundTripper must not mutate the caller's request
-	req.Header.Set("api-key", t.key)
+	if req.URL.Host == t.host {
+		req.Header.Set("api-key", t.key)
+	} else {
+		req.Header.Del("api-key") // copied from the pre-redirect request
+	}
 	return t.next.RoundTrip(req)
 }
 
@@ -59,7 +67,11 @@ func (c *Client) WithAPIKey(key string) *Client {
 	if next == nil {
 		next = http.DefaultTransport
 	}
-	c.http.Transport = apiKeyTransport{key: key, next: next}
+	host := ""
+	if u, err := url.Parse(c.endpoint); err == nil {
+		host = u.Host
+	}
+	c.http.Transport = apiKeyTransport{key: key, host: host, next: next}
 	return c
 }
 

@@ -62,3 +62,33 @@ func TestNoAPIKey_NoHeader(t *testing.T) {
 		}
 	}
 }
+
+// Redirect to a different host must not carry the api-key; same-host redirect keeps it.
+func TestWithAPIKey_NotSentToRedirectedHost(t *testing.T) {
+	other, otherKeys := headerRecorder(t)
+	var selfKeys []string
+	var origin *httptest.Server
+	origin = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz":
+			selfKeys = append(selfKeys, r.Header.Get("api-key"))
+			http.Redirect(w, r, other.URL+"/healthz", http.StatusFound)
+		}
+	}))
+	t.Cleanup(origin.Close)
+
+	c := New(origin.URL).WithAPIKey("s3cret")
+	if err := c.Ping(context.Background()); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	if len(selfKeys) != 1 || selfKeys[0] != "s3cret" {
+		t.Errorf("origin saw api-key %v, want [s3cret]", selfKeys)
+	}
+	got := otherKeys()
+	if len(got) != 1 {
+		t.Fatalf("redirect target got %d requests, want 1", len(got))
+	}
+	if got[0] != "" {
+		t.Errorf("api-key leaked to a different host: %q", got[0])
+	}
+}
