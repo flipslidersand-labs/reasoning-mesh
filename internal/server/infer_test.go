@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/eval"
+	"github.com/flipslidersand-labs/reasoning-mesh/internal/prompt"
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/router"
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/server"
 )
@@ -82,6 +83,33 @@ func TestInfer_EmptyRetrieval_NoRequestID(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
 	if resp.RequestID != "" {
 		t.Errorf("want empty request_id for 0 retrieved items, got %q", resp.RequestID)
+	}
+}
+
+// スタイル文はちょうど 1 回、スタイル → 関連ナレッジ → 本文 の順で付く。
+func TestInfer_ResponseStyle_OnceAndOrdered(t *testing.T) {
+	retriever := &stubRetriever{items: []eval.KnowledgeItem{{ID: "ki-001", Content: "use sync.Mutex"}}}
+	srv := buildInferServer(t, retriever, "")
+	body, _ := json.Marshal(server.InferRequest{Prompt: "fix race condition", TaskType: "debugging"})
+	req := httptest.NewRequest(http.MethodPost, "/v1/infer", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("want 200, got %d — %s", rec.Code, rec.Body.String())
+	}
+	var resp server.InferResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+
+	// stubAdapter echoes the prompt it received as "answer:" + prompt.
+	if n := strings.Count(resp.Answer, prompt.ResponseStyle); n != 1 {
+		t.Fatalf("style appears %d times, want 1: %q", n, resp.Answer)
+	}
+	iStyle := strings.Index(resp.Answer, prompt.ResponseStyle)
+	iKnow := strings.Index(resp.Answer, "## 関連ナレッジ")
+	iBody := strings.Index(resp.Answer, "fix race condition")
+	if iStyle < 0 || iKnow < 0 || iBody < 0 || !(iStyle < iKnow && iKnow < iBody) {
+		t.Errorf("want style < knowledge < body, got %d, %d, %d in %q", iStyle, iKnow, iBody, resp.Answer)
 	}
 }
 
