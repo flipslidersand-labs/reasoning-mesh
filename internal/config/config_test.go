@@ -366,3 +366,56 @@ func TestLoad_EnvDefaultSyntax(t *testing.T) {
 		t.Fatalf("got %q %q %q", cfg.Qdrant.APIKey, cfg.Embedder.APIKey, cfg.Server.Host)
 	}
 }
+
+// #313: values with YAML-special or quoting characters must survive expansion,
+// both for unquoted and quoted placeholders.
+func TestLoad_EnvValuesWithSpecialCharsSurvive(t *testing.T) {
+	cases := map[string]string{
+		"hash":      "abc #def",
+		"bang":      "!x",
+		"tilde":     "~",
+		"null":      "null",
+		"quote":     `a"b`,
+		"backslash": `a\b`,
+		"mixed":     `"x" \ #y: z`,
+	}
+	for name, val := range cases {
+		for _, quoted := range []bool{false, true} {
+			t.Run(name, func(t *testing.T) {
+				t.Setenv("RM_TEST_SPECIAL", val)
+				ph := "${RM_TEST_SPECIAL}"
+				if quoted {
+					ph = `"${RM_TEST_SPECIAL}"`
+				}
+				path := t.TempDir() + "/config.yaml"
+				y := "qdrant:\n  api_key: " + ph + "\nembedder:\n  api_key: " + ph + "\n"
+				if err := os.WriteFile(path, []byte(y), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cfg, err := Load(path)
+				if err != nil {
+					t.Fatalf("Load: %v", err)
+				}
+				if cfg.Qdrant.APIKey != val || cfg.Embedder.APIKey != val {
+					t.Fatalf("got %q %q, want %q", cfg.Qdrant.APIKey, cfg.Embedder.APIKey, val)
+				}
+			})
+		}
+	}
+}
+
+func TestLoad_EnvExpandsMapValues(t *testing.T) {
+	t.Setenv("RM_TEST_MODEL", "m:1b")
+	path := t.TempDir() + "/config.yaml"
+	y := "ollama:\n  models:\n    router: \"${RM_TEST_MODEL}\"\n"
+	if err := os.WriteFile(path, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Ollama.Models["router"] != "m:1b" {
+		t.Fatalf("got %q", cfg.Ollama.Models["router"])
+	}
+}

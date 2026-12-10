@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -19,35 +21,63 @@ const maxConfigSize = 1 << 20 // 1 MiB
 // envVarRe matches ${VAR} and ${VAR:-default} placeholders.
 var envVarRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}`)
 
-// expandEnv replaces ${VAR} occurrences in s with the corresponding OS environment
-// variable. ${VAR:-default} falls back to default when VAR is unset (use
-// ${VAR:-} to allow an empty value). Names of unset variables that have no
-// default are returned (never their values). Full-line YAML comments are left
-// untouched so documentation examples do not trigger errors.
-func expandEnv(s string) (string, []string) {
-	var missing []string
-	seen := map[string]bool{}
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
+// expandEnvString replaces ${VAR} occurrences in a single decoded string value
+// with the corresponding OS environment variable. ${VAR:-default} falls back to
+// default when VAR is unset (use ${VAR:-} to allow an empty value). Names of
+// unset variables that have no default are appended to *missing (never their
+// values) and the placeholder is left as is. Expansion runs on already-parsed
+// YAML values, so characters such as "#", "!", "~", quotes and backslashes in
+// a variable's value cannot change how the YAML is parsed.
+func expandEnvString(s string, missing *[]string) string {
+	return envVarRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := envVarRe.FindStringSubmatch(m)
+		if v, ok := os.LookupEnv(sub[1]); ok {
+			return v
 		}
-		lines[i] = envVarRe.ReplaceAllStringFunc(line, func(m string) string {
-			sub := envVarRe.FindStringSubmatch(m)
-			if v, ok := os.LookupEnv(sub[1]); ok {
-				return v
+		if sub[2] != "" {
+			return sub[3]
+		}
+		for _, n := range *missing {
+			if n == sub[1] {
+				return m
 			}
-			if sub[2] != "" {
-				return sub[3]
-			}
-			if !seen[sub[1]] {
-				seen[sub[1]] = true
-				missing = append(missing, sub[1])
-			}
-			return m
-		})
+		}
+		*missing = append(*missing, sub[1])
+		return m
+	})
+}
+
+// expandEnvValue walks v and expands ${VAR} in every string field, including
+// strings nested in structs, pointers, slices and map values. Map keys are not
+// expanded.
+func expandEnvValue(v reflect.Value, missing *[]string) {
+	switch v.Kind() {
+	case reflect.String:
+		if v.CanSet() {
+			v.SetString(expandEnvString(v.String(), missing))
+		}
+	case reflect.Ptr, reflect.Interface:
+		if !v.IsNil() {
+			expandEnvValue(v.Elem(), missing)
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			expandEnvValue(v.Field(i), missing)
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			expandEnvValue(v.Index(i), missing)
+		}
+	case reflect.Map:
+		keys := v.MapKeys()
+		sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
+		for _, k := range keys {
+			elem := reflect.New(v.Type().Elem()).Elem()
+			elem.Set(v.MapIndex(k))
+			expandEnvValue(elem, missing)
+			v.SetMapIndex(k, elem)
+		}
 	}
-	return strings.Join(lines, "\n"), missing
 }
 
 type Config struct {
@@ -180,16 +210,18 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("config %s: file exceeds maximum allowed size of %d bytes", path, maxConfigSize)
 	}
 
-	// Expand ${ENV_VAR} placeholders before unmarshalling.
-	expanded, missing := expandEnv(string(data))
-	if len(missing) > 0 {
-		return nil, fmt.Errorf("config %s: unset env var(s): %s", path, strings.Join(missing, ", "))
-	}
-
 	// Defaults first so an omitted or partial scorer: keeps the rest (#274).
 	cfg := Config{Scorer: knowledge.DefaultScorerConfig()}
-	if err := yaml.Unmarshal([]byte(expanded), &cfg); err != nil {
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("config %s: parse: %w", path, err)
+	}
+
+	// Expand ${ENV_VAR} placeholders in string fields after parsing, so values
+	// containing YAML-special characters survive intact.
+	var missing []string
+	expandEnvValue(reflect.ValueOf(&cfg), &missing)
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("config %s: unset env var(s): %s", path, strings.Join(missing, ", "))
 	}
 	return &cfg, nil
 }
