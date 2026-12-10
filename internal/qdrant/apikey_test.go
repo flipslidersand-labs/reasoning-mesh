@@ -67,8 +67,7 @@ func TestNoAPIKey_NoHeader(t *testing.T) {
 func TestWithAPIKey_NotSentToRedirectedHost(t *testing.T) {
 	other, otherKeys := headerRecorder(t)
 	var selfKeys []string
-	var origin *httptest.Server
-	origin = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/healthz":
 			selfKeys = append(selfKeys, r.Header.Get("api-key"))
