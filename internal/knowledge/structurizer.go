@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/eval"
-	"github.com/flipslidersand-labs/reasoning-mesh/internal/ollama"
 )
 
 // StructuredChunk is the output of field-level extraction on a raw Chunk.
@@ -21,12 +20,18 @@ type StructuredChunk struct {
 
 // Structurizer uses qwen2.5:7b to extract metadata from raw chunks.
 type Structurizer struct {
-	client      *ollama.Client
+	client      Generator
 	routerModel string
 }
 
-// NewStructurizer creates a Structurizer that uses the given Ollama client.
-func NewStructurizer(client *ollama.Client, routerModel string) *Structurizer {
+// Generator is the text-generation call Structurizer needs; both
+// *ollama.Client and *llamacpp.Client satisfy it.
+type Generator interface {
+	Generate(ctx context.Context, model, prompt string) (string, error)
+}
+
+// NewStructurizer creates a Structurizer that uses the given LLM client.
+func NewStructurizer(client Generator, routerModel string) *Structurizer {
 	return &Structurizer{client: client, routerModel: routerModel}
 }
 
