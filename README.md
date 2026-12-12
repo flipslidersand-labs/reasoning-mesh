@@ -80,7 +80,8 @@ go build -o llmo ./cmd/llmo
 
 Set in your GitHub repository / GitHub リポジトリに設定:
 - `LLMO_TRIGGER_URL` — public URL of the orch server / orch サーバーの公開 URL
-- `LLMO_TRIGGER_TOKEN` — token for `POST /v1/trigger`
+- `LLMO_TRIGGER_TOKEN` — token for `POST /v1/trigger` / `POST /v1/trigger` 用トークン
+- `LLMO_FEEDBACK_TOKEN` (optional / 任意) — token for `POST /v1/feedback`; if unset, `LLMO_TRIGGER_TOKEN` is used / `POST /v1/feedback` 用トークン。未設定なら `LLMO_TRIGGER_TOKEN` を使用
 
 On every push to `main`, diffs and CI logs are ingested into Qdrant automatically.
 `main` へのプッシュのたびに、差分と CI ログが自動的に Qdrant へ取り込まれます。
