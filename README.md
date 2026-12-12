@@ -76,6 +76,20 @@ go build -o llmo ./cmd/llmo
 | `score` | Composite scorer (recency + usage + task-type boost) / 複合スコアリング |
 | `compressed` | Score retrieval + context compression / スコア検索 + コンテキスト圧縮 |
 
+## Response style prompt / 回答スタイル文
+
+EN:
+- Production (`/v1/route`, `/v1/infer`, `llmo ask`) uses the same response-style text as eval. It is defined once in `internal/prompt` (`ResponseStyle`) and prepended to the user prompt in `Router.Generate`.
+- It is not sent via Ollama's `system` field, because that can override the `SYSTEM` directive in a Modelfile.
+- Eval prompts are byte-for-byte unchanged, so eval baselines do not need to be refreshed (see `TestBuildPrompt_NoRAG_IsStylePlusPrompt`).
+- The effect of the style text on production answers has not been measured yet.
+
+JA:
+- 本番(`/v1/route`・`/v1/infer`・`llmo ask`)も eval と同じ回答スタイル文を使います。定義は `internal/prompt` の `ResponseStyle` の 1 か所で、`Router.Generate` でユーザープロンプトの先頭に付けます。
+- Ollama の `system` 欄は Modelfile の `SYSTEM` を上書きしうるため使いません。
+- eval に送るプロンプトはバイト単位で不変なので、ベースラインの更新は不要です(根拠: `TestBuildPrompt_NoRAG_IsStylePlusPrompt`)。
+- 本番の回答への効果は未計測です。
+
 ## CI — automatic knowledge ingest / 自動ナレッジ取り込み
 
 Set in your GitHub repository / GitHub リポジトリに設定:

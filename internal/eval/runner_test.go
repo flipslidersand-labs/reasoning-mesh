@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/ollama"
+	"github.com/flipslidersand-labs/reasoning-mesh/internal/prompt"
 )
 
 // ollamaServer creates a test Ollama server that returns responses in sequence.
@@ -88,6 +89,20 @@ func TestRunner_NoRAG_BasicRun(t *testing.T) {
 	}
 	if r.Model != "stub-model" {
 		t.Errorf("model = %q, want stub-model", r.Model)
+	}
+}
+
+// eval prompts must stay byte-identical to the pre-#241 form so existing
+// baselines remain comparable.
+func TestBuildPrompt_NoRAG_IsStylePlusPrompt(t *testing.T) {
+	runner := NewRunnerWithRetrieverMap(nil, RetrieverMap{}, []string{"m"}, []Condition{CondNoRAG})
+	c := makeCase("c1", nil)
+	pr, err := runner.buildPrompt(context.Background(), c, CondNoRAG)
+	if err != nil {
+		t.Fatalf("buildPrompt: %v", err)
+	}
+	if want := prompt.ResponseStyle + c.Prompt; pr.Prompt != want {
+		t.Errorf("prompt = %q, want %q", pr.Prompt, want)
 	}
 }
 
