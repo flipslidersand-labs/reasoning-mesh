@@ -81,8 +81,18 @@ func looksScalarTyped(v string) bool {
 	return err == nil
 }
 
+// LLM provider names for Config.Provider.
+const (
+	ProviderOllama   = "ollama"
+	ProviderLlamaCpp = "llamacpp"
+)
+
 type Config struct {
+	// Provider selects the LLM backend: "ollama" (default when empty) or
+	// "llamacpp". Ollama is scheduled for removal.
+	Provider string                 `yaml:"provider"`
 	Ollama   OllamaConfig           `yaml:"ollama"`
+	LlamaCpp LlamaCppConfig         `yaml:"llamacpp"`
 	Qdrant   QdrantConfig           `yaml:"qdrant"`
 	Embedder EmbedderConfig         `yaml:"embedder"`
 	Server   ServerConfig           `yaml:"server"`
@@ -96,6 +106,17 @@ type OllamaConfig struct {
 	// NumPredict caps generated tokens per /api/generate call.
 	// 0 = client default (ollama.DefaultNumPredict).
 	NumPredict int `yaml:"num_predict"`
+}
+
+// LlamaCppConfig configures llama-server (OpenAI-compatible API). One model
+// serves both the router and knowledge roles.
+type LlamaCppConfig struct {
+	Endpoint       string `yaml:"endpoint"`
+	Model          string `yaml:"model"`
+	TimeoutSeconds int    `yaml:"timeout_seconds"`
+	// MaxTokens caps generated tokens per request.
+	// 0 = client default (llamacpp.DefaultMaxTokens).
+	MaxTokens int `yaml:"max_tokens"`
 }
 
 type QdrantConfig struct {
@@ -129,17 +150,62 @@ type ServerConfig struct {
 // It keeps time.Duration(x)*time.Second from overflowing into a negative value.
 const MaxTimeoutSeconds = 86400
 
+// UsesLlamaCpp reports whether the LLM provider is llama-server. The default
+// (empty provider) is ollama.
+func (c *Config) UsesLlamaCpp() bool { return c.Provider == ProviderLlamaCpp }
+
+// validateProvider checks provider selection and the selected provider's
+// settings. Only the selected provider's section is required.
+func (c *Config) validateProvider() []string {
+	var errs []string
+	switch c.Provider {
+	case "", ProviderOllama:
+		if c.Ollama.Endpoint == "" {
+			errs = append(errs, "ollama.endpoint required")
+		}
+		if c.Ollama.TimeoutSeconds <= 0 {
+			errs = append(errs, "ollama.timeout_seconds must be > 0")
+		} else if c.Ollama.TimeoutSeconds > MaxTimeoutSeconds {
+			errs = append(errs, fmt.Sprintf("ollama.timeout_seconds must be <= %d", MaxTimeoutSeconds))
+		}
+		if c.Ollama.Models["router"] == "" {
+			errs = append(errs, "ollama.models.router required")
+		}
+		if c.Ollama.Models["knowledge"] == "" {
+			errs = append(errs, "ollama.models.knowledge required")
+		}
+	case ProviderLlamaCpp:
+		if c.LlamaCpp.Endpoint == "" {
+			errs = append(errs, "llamacpp.endpoint required")
+		}
+		if c.LlamaCpp.TimeoutSeconds <= 0 {
+			errs = append(errs, "llamacpp.timeout_seconds must be > 0")
+		} else if c.LlamaCpp.TimeoutSeconds > MaxTimeoutSeconds {
+			errs = append(errs, fmt.Sprintf("llamacpp.timeout_seconds must be <= %d", MaxTimeoutSeconds))
+		}
+		if c.LlamaCpp.Model == "" {
+			errs = append(errs, "llamacpp.model required")
+		}
+		if c.LlamaCpp.MaxTokens < 0 {
+			errs = append(errs, "llamacpp.max_tokens must be >= 0")
+		}
+	default:
+		errs = append(errs, fmt.Sprintf("provider must be %q or %q, got %q", ProviderOllama, ProviderLlamaCpp, c.Provider))
+	}
+	return errs
+}
+
+// LLMTimeoutSeconds returns the selected provider's request timeout.
+func (c *Config) LLMTimeoutSeconds() int {
+	if c.UsesLlamaCpp() {
+		return c.LlamaCpp.TimeoutSeconds
+	}
+	return c.Ollama.TimeoutSeconds
+}
+
 // Validate returns an error listing all missing or invalid required fields.
 func (c *Config) Validate() error {
-	var errs []string
-	if c.Ollama.Endpoint == "" {
-		errs = append(errs, "ollama.endpoint required")
-	}
-	if c.Ollama.TimeoutSeconds <= 0 {
-		errs = append(errs, "ollama.timeout_seconds must be > 0")
-	} else if c.Ollama.TimeoutSeconds > MaxTimeoutSeconds {
-		errs = append(errs, fmt.Sprintf("ollama.timeout_seconds must be <= %d", MaxTimeoutSeconds))
-	}
+	errs := c.validateProvider()
 	if c.Qdrant.TimeoutSeconds > MaxTimeoutSeconds {
 		errs = append(errs, fmt.Sprintf("qdrant.timeout_seconds must be <= %d", MaxTimeoutSeconds))
 	}
@@ -151,12 +217,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.Port == 0 {
 		errs = append(errs, "server.port required")
-	}
-	if c.Ollama.Models["router"] == "" {
-		errs = append(errs, "ollama.models.router required")
-	}
-	if c.Ollama.Models["knowledge"] == "" {
-		errs = append(errs, "ollama.models.knowledge required")
 	}
 	if c.Embedder.Dim <= 0 {
 		errs = append(errs, "embedder.dim must be > 0")

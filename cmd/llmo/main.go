@@ -50,6 +50,9 @@ func main() {
 			os.Exit(1)
 		}
 	case "eval":
+		if cfg.UsesLlamaCpp() {
+			log.Fatalf("llmo eval does not support provider %q yet (use provider: ollama for eval)", config.ProviderLlamaCpp)
+		}
 		runEval(cfg, os.Args[2:])
 	case "bench":
 		runBench(os.Args[2:])

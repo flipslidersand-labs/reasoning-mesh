@@ -36,7 +36,8 @@ llmo CLI / CI trigger
 
 | Service / サービス | Role / 役割 | Example endpoint |
 | --- | --- | --- |
-| Ollama with `qwen2.5:7b` + `ornith:9b` | LLM inference / LLM 推論 | `http://GPU_HOST:11434` |
+| Ollama with `qwen2.5:7b` + `ornith:9b` (default; to be removed / 撤去予定) | LLM inference / LLM 推論 | `http://GPU_HOST:11434` |
+| llama-server (llama.cpp, OpenAI-compatible API; set `provider: llamacpp`) | LLM inference (replaces Ollama) / LLM 推論(Ollama の後継) | `http://GPU_HOST:8080` |
 | Qdrant | Vector store / ベクトルストア | `http://QDRANT_HOST:6333` |
 | Embedding service (e5-mistral, port 9092) | Text embeddings / テキスト埋め込み | `http://EMBED_HOST:9092` |
 

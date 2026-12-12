@@ -14,7 +14,6 @@ import (
 
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/config"
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/knowledge"
-	"github.com/flipslidersand-labs/reasoning-mesh/internal/ollama"
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/qdrant"
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/router"
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/server"
@@ -103,12 +102,11 @@ func run(cfg *config.Config) error {
 		log.Printf("otel OK (exporter: %s)", otelExporterName())
 	}
 
-	// --- Ollama ---
-	ollamaClient := ollama.New(cfg.Ollama.Endpoint, cfg.Ollama.TimeoutSeconds).WithNumPredict(cfg.Ollama.NumPredict)
-	if err := ollamaClient.Ping(ctx); err != nil {
-		return fmt.Errorf("ollama unreachable: %w", err)
+	// --- LLM backend (ollama or llamacpp, per cfg.Provider) ---
+	llm, err := newLLMBackend(ctx, cfg)
+	if err != nil {
+		return err
 	}
-	log.Printf("ollama OK (%s)", cfg.Ollama.Endpoint)
 
 	// --- Qdrant ---
 	qdrantTimeout := qdrantTimeoutFor(cfg.Qdrant.TimeoutSeconds)
@@ -141,15 +139,12 @@ func run(cfg *config.Config) error {
 	defer updater.Stop()
 
 	// --- Knowledge Extractor ---
-	ollamaStructurizer := knowledge.NewStructurizer(ollamaClient, cfg.Ollama.Models["router"])
+	ollamaStructurizer := knowledge.NewStructurizer(llm.gen, llm.routerName)
 	extractor := knowledge.NewExtractorWithBatchSize(ollamaStructurizer, embedder, qdrantClient, knowledgeCol, cfg.Qdrant.UpsertBatchSize)
 
 	// --- Router ---
-	routerModel := cfg.Ollama.Models["router"]
-	knowledgeModel := cfg.Ollama.Models["knowledge"]
-
-	qwen := router.NewOllamaAdapter(ollamaClient, routerModel)
-	ornith := router.NewOllamaAdapter(ollamaClient, knowledgeModel)
+	qwen := llm.routerLLM
+	ornith := llm.knowledgeL
 
 	var claudeAdapter router.ModelAdapter
 	if key := os.Getenv("ANTHROPIC_API_KEY"); key != "" {
@@ -205,14 +200,14 @@ func run(cfg *config.Config) error {
 		BearerToken:  bearerToken,
 		ExtractWG:    &extractWG,
 		LifecycleCtx: lifecycleCtx,
-	}, ollamaClient, qdrantClient)
+	}, llm.pinger, qdrantClient)
 
 	addr := server.Addr(cfg.Server.Host, cfg.Server.Port)
 	httpServer := &http.Server{
 		Addr:         addr,
 		Handler:      handler,
 		ReadTimeout:  30 * time.Second,
-		WriteTimeout: writeTimeout(cfg.Ollama.TimeoutSeconds, knowledge.EmbedTimeout, qdrantTimeout),
+		WriteTimeout: writeTimeout(cfg.LLMTimeoutSeconds(), knowledge.EmbedTimeout, qdrantTimeout),
 	}
 
 	log.Printf("reasoning-mesh listening on %s", addr)
@@ -238,7 +233,7 @@ func run(cfg *config.Config) error {
 	lifecycleCancel()
 
 	shutCtx, cancel := context.WithTimeout(context.Background(),
-		shutdownTimeout(cfg.Ollama.TimeoutSeconds, knowledge.EmbedTimeout, qdrantTimeout))
+		shutdownTimeout(cfg.LLMTimeoutSeconds(), knowledge.EmbedTimeout, qdrantTimeout))
 	defer cancel()
 	if err := httpServer.Shutdown(shutCtx); err != nil {
 		return err
