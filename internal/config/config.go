@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -19,35 +20,65 @@ const maxConfigSize = 1 << 20 // 1 MiB
 // envVarRe matches ${VAR} and ${VAR:-default} placeholders.
 var envVarRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}`)
 
-// expandEnv replaces ${VAR} occurrences in s with the corresponding OS environment
-// variable. ${VAR:-default} falls back to default when VAR is unset (use
-// ${VAR:-} to allow an empty value). Names of unset variables that have no
-// default are returned (never their values). Full-line YAML comments are left
-// untouched so documentation examples do not trigger errors.
-func expandEnv(s string) (string, []string) {
-	var missing []string
-	seen := map[string]bool{}
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
+// expandEnvString replaces ${VAR} occurrences in a single decoded string value
+// with the corresponding OS environment variable. ${VAR:-default} falls back to
+// default when VAR is unset (use ${VAR:-} to allow an empty value). Names of
+// unset variables that have no default are appended to *missing (never their
+// values) and the placeholder is left as is. Expansion runs on already-parsed
+// YAML values, so characters such as "#", "!", "~", quotes and backslashes in
+// a variable's value cannot change how the YAML is parsed.
+func expandEnvString(s string, missing *[]string) string {
+	return envVarRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := envVarRe.FindStringSubmatch(m)
+		if v, ok := os.LookupEnv(sub[1]); ok {
+			return v
 		}
-		lines[i] = envVarRe.ReplaceAllStringFunc(line, func(m string) string {
-			sub := envVarRe.FindStringSubmatch(m)
-			if v, ok := os.LookupEnv(sub[1]); ok {
-				return v
+		if sub[2] != "" {
+			return sub[3]
+		}
+		for _, n := range *missing {
+			if n == sub[1] {
+				return m
 			}
-			if sub[2] != "" {
-				return sub[3]
-			}
-			if !seen[sub[1]] {
-				seen[sub[1]] = true
-				missing = append(missing, sub[1])
-			}
-			return m
-		})
+		}
+		*missing = append(*missing, sub[1])
+		return m
+	})
+}
+
+// expandEnvNode walks the parsed YAML tree and expands ${VAR} in every scalar
+// (map keys included). A plain (unquoted, untagged) scalar whose expanded
+// value looks like a number or bool has its tag cleared so it is re-resolved:
+// ${PORT:-9000} then decodes into an int field. Everything else stays a
+// string, so values such as "~" or "null" are not turned into YAML nulls.
+func expandEnvNode(n *yaml.Node, missing *[]string) {
+	if n == nil {
+		return
 	}
-	return strings.Join(lines, "\n"), missing
+	if n.Kind == yaml.ScalarNode {
+		v := expandEnvString(n.Value, missing)
+		if v != n.Value {
+			n.Value = v
+			plain := n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle|yaml.TaggedStyle) == 0
+			if plain && looksScalarTyped(v) {
+				n.Tag = ""
+			}
+		}
+	}
+	for _, c := range n.Content {
+		expandEnvNode(c, missing)
+	}
+}
+
+func looksScalarTyped(v string) bool {
+	if v == "true" || v == "false" {
+		return true
+	}
+	if _, err := strconv.ParseInt(v, 0, 64); err == nil {
+		return true
+	}
+	_, err := strconv.ParseFloat(v, 64)
+	return err == nil
 }
 
 type Config struct {
@@ -180,16 +211,25 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("config %s: file exceeds maximum allowed size of %d bytes", path, maxConfigSize)
 	}
 
-	// Expand ${ENV_VAR} placeholders before unmarshalling.
-	expanded, missing := expandEnv(string(data))
+	// Defaults first so an omitted or partial scorer: keeps the rest (#274).
+	cfg := Config{Scorer: knowledge.DefaultScorerConfig()}
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil, fmt.Errorf("config %s: parse: %w", path, err)
+	}
+
+	// Expand ${ENV_VAR} placeholders on parsed scalar nodes before decoding, so
+	// values containing YAML-special characters survive intact and numeric
+	// fields can take ${VAR}.
+	var missing []string
+	expandEnvNode(&root, &missing)
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("config %s: unset env var(s): %s", path, strings.Join(missing, ", "))
 	}
-
-	// Defaults first so an omitted or partial scorer: keeps the rest (#274).
-	cfg := Config{Scorer: knowledge.DefaultScorerConfig()}
-	if err := yaml.Unmarshal([]byte(expanded), &cfg); err != nil {
-		return nil, fmt.Errorf("config %s: parse: %w", path, err)
+	if root.Kind != 0 {
+		if err := root.Decode(&cfg); err != nil {
+			return nil, fmt.Errorf("config %s: parse: %w", path, err)
+		}
 	}
 	return &cfg, nil
 }

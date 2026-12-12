@@ -162,11 +162,12 @@ func (r *Runner) runOne(ctx context.Context, c Case, model string, cond Conditio
 	}
 
 	// Retry prompt build on transient network errors (embedding service blip).
+	// Waits only between attempts, never after the last one.
 	var pr promptResult
 	var err error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		pr, err = r.buildPrompt(ctx, c, cond)
-		if err == nil || !isTransientNetworkErr(err) {
+		if err == nil || !isTransientNetworkErr(err) || attempt == maxRetries {
 			break
 		}
 		wait := retryBaseWait * time.Duration(1<<attempt)
@@ -183,29 +184,14 @@ func (r *Runner) runOne(ctx context.Context, c Case, model string, cond Conditio
 		return res
 	}
 
-	// Retry generation on transient network errors (node offline / flap).
-	var genResp *ollama.GenerateResponse
-	start := time.Now()
-	for attempt := 0; attempt <= maxRetries; attempt++ {
-		genResp, err = r.ollama.GenerateFull(ctx, model, pr.Prompt)
-		if err == nil || !isTransientNetworkErr(err) {
-			break
-		}
-		wait := retryBaseWait * time.Duration(1<<attempt)
-		log.Printf("generate transient error (attempt %d/%d, model=%s): %v — retrying in %s", attempt+1, maxRetries, model, err, wait)
-		select {
-		case <-ctx.Done():
-			res.Error = ctx.Err().Error()
-			return res
-		case <-time.After(wait):
-		}
-	}
-	res.LatencyMS = time.Since(start).Milliseconds()
-
+	// GenerateFull owns generation retries (single layer); the runner must not
+	// wrap it in another loop. Latency is that of the successful attempt.
+	genResp, err := r.ollama.GenerateFull(ctx, model, pr.Prompt)
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
+	res.LatencyMS = genResp.Latency.Milliseconds()
 
 	res.Answer = genResp.Response
 	res.Truncated = genResp.Truncated()
