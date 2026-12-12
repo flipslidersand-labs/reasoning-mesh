@@ -551,3 +551,24 @@ func TestResult_TruncatedOmittedWhenFalse(t *testing.T) {
 		t.Fatalf("truncated_count must be omitted: %s", b)
 	}
 }
+
+// #313: generation retries live in ollama.GenerateFull only. A persistently
+// failing server is called 3 times (not 12) and LatencyMS carries no backoff.
+func TestRunner_GenerateRetryIsSingleLayer(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"response": "", "done": true})
+	}))
+	defer srv.Close()
+
+	oc := ollama.New(srv.URL, 10).WithRetryBase(10 * time.Millisecond)
+	r := NewRunnerWithRetrieverMap(oc, nil, []string{"m"}, []Condition{CondNoRAG}).WithCooldown(0)
+	res := r.Run(context.Background(), []Case{makeCase("c1", nil)})
+	if len(res) != 1 || res[0].Error == "" {
+		t.Fatalf("want one errored result, got %+v", res)
+	}
+	if got := atomic.LoadInt32(&calls); got != 3 {
+		t.Errorf("server calls = %d, want 3", got)
+	}
+}

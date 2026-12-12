@@ -85,6 +85,42 @@ func TestFeedbackHandler_Unauthorized_WrongToken(t *testing.T) {
 	}
 }
 
+func TestFeedbackHandler_DedicatedToken(t *testing.T) {
+	t.Setenv("LLMO_FEEDBACK_TOKEN", "fb-token")
+	u := newTestUpdater()
+	u.Start()
+	defer u.Stop()
+	h := trigger.NewFeedbackHandler(u, nil)
+	body, _ := json.Marshal(trigger.FeedbackRequest{KnowledgeIDs: []string{validUUID1}, Outcome: boolPtr(true)})
+
+	// The trigger token must no longer be accepted once a dedicated token is set.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, feedbackRequest(body, "test-token"))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("trigger token with feedback token set: want 401, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, feedbackRequest(body, "fb-token"))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("feedback token: want 202, got %d", rec.Code)
+	}
+}
+
+func TestFeedbackHandler_FallbackToTriggerToken(t *testing.T) {
+	t.Setenv("LLMO_FEEDBACK_TOKEN", "")
+	u := newTestUpdater()
+	u.Start()
+	defer u.Stop()
+	h := trigger.NewFeedbackHandler(u, nil)
+	body, _ := json.Marshal(trigger.FeedbackRequest{KnowledgeIDs: []string{validUUID1}, Outcome: boolPtr(true)})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, feedbackRequest(body, "test-token"))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("fallback: want 202, got %d", rec.Code)
+	}
+}
+
 func TestFeedbackHandler_MissingIDs(t *testing.T) {
 	u := newTestUpdater()
 	h := trigger.NewFeedbackHandler(u, nil)
