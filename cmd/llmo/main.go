@@ -25,6 +25,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	// bench only reads local result JSON; it must not need a server config.
+	if !needsConfig(os.Args[1]) {
+		runBench(os.Args[2:])
+		return
+	}
+
 	cfgPath := "config/config.yaml"
 	if v := os.Getenv("LLMO_CONFIG"); v != "" {
 		cfgPath = v
@@ -51,8 +57,6 @@ func main() {
 		}
 	case "eval":
 		runEval(cfg, os.Args[2:])
-	case "bench":
-		runBench(os.Args[2:])
 	case "ingest-local":
 		runIngestLocal(cfg, os.Args[2:])
 	default:
@@ -60,6 +64,12 @@ func main() {
 		printUsage()
 		os.Exit(1)
 	}
+}
+
+// needsConfig reports whether the subcommand requires a loaded and validated
+// server config. bench only reads local result files, so it does not.
+func needsConfig(cmd string) bool {
+	return cmd != "bench"
 }
 
 func printUsage() {

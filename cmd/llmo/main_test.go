@@ -9,6 +9,17 @@ import (
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/eval"
 )
 
+func TestNeedsConfig(t *testing.T) {
+	if needsConfig("bench") {
+		t.Error("bench reads only local JSON and must not require config")
+	}
+	for _, c := range []string{"ask", "ingest", "eval", "ingest-local", "unknown"} {
+		if !needsConfig(c) {
+			t.Errorf("%s must require config", c)
+		}
+	}
+}
+
 func TestResolveConditions_Valid(t *testing.T) {
 	got := resolveConditions("cosine,score")
 	want := []eval.Condition{eval.CondCosine, eval.CondScore}
