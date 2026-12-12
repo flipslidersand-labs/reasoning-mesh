@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/eval"
+	"github.com/flipslidersand-labs/reasoning-mesh/internal/prompt"
 )
 
 // Router selects a ModelAdapter based on the task type.
@@ -63,6 +64,8 @@ func (r *Router) Select(taskType eval.TaskType) ModelAdapter {
 }
 
 // Generate is a convenience method that selects the adapter and calls Generate.
-func (r *Router) Generate(ctx context.Context, taskType eval.TaskType, prompt string) (Response, error) {
-	return r.Select(taskType).Generate(ctx, prompt)
+// The shared response-style text is prepended to p here, the single production
+// entry point (eval calls the model directly and adds the same text itself).
+func (r *Router) Generate(ctx context.Context, taskType eval.TaskType, p string) (Response, error) {
+	return r.Select(taskType).Generate(ctx, prompt.WithResponseStyle(p))
 }

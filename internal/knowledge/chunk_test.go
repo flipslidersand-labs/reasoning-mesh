@@ -218,7 +218,7 @@ func TestChunkDiff_Boundaries(t *testing.T) {
 // TestChunkDiff_PathInference exercises inferTaskTypeFromPath through
 // ChunkDiff. "test" matches only on a boundary (_test suffix, test_ prefix,
 // test/tests directory or file stem); "latest"/"contest" are not tests.
-// arch/design/error/fix still use substring matching (out of scope here).
+// arch/design/error/fix also match on word boundaries (prefix is not fix).
 func TestChunkDiff_PathInference(t *testing.T) {
 	tests := []struct {
 		path string
@@ -248,6 +248,18 @@ func TestChunkDiff_PathInference(t *testing.T) {
 		{"architecture.go", eval.TaskArchitecture},
 		{"fix.go", eval.TaskDebugging},
 		{"FIX.go", eval.TaskDebugging}, // case-insensitive
+		// substring-only matches must not hit (old partial-match impl misjudged these)
+		{"prefix.go", eval.TaskImplementation},
+		{"pkg/prefix/x.go", eval.TaskImplementation},
+		{"suffix.go", eval.TaskImplementation},
+		{"search.go", eval.TaskImplementation},
+		{"pkg/redesign/x.go", eval.TaskImplementation},
+		// intended spec: lower-case concatenated words are one word, so no match
+		{"bugfix.go", eval.TaskImplementation},
+		{"errorhandler.go", eval.TaskImplementation},
+		// CamelCase splits into words, so these still match
+		{"FixBug.go", eval.TaskDebugging},
+		{"ErrorHandler.go", eval.TaskDebugging},
 		// priority: test > arch/design > error/fix
 		{"arch_test.go", eval.TaskTesting},
 		{"fix_test.go", eval.TaskTesting},
