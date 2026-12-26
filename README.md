@@ -13,6 +13,16 @@ Routes engineering tasks to specialized LLM adapters, retrieves relevant past ex
 
 エンジニアリングタスクを専門の LLM アダプターへルーティングし、RAG で関連する過去の経験を取得しながら、CI の結果から継続的に学習します。
 
+## Status / 現状
+
+- Updated: 2026-12-26
+- Stage: It routes each task to a suitable LLM and adds related past experience by search. The latest release is v0.1.0. llama-server can now be chosen for inference, but Ollama is still the default.
+- Next: Continue the move from Ollama to llama-server (#220): support it in the eval tool, compare on real hardware, then switch the default.
+
+- 更新日: 2026-12-26
+- 段階: 質問を種類ごとに別の LLM へ振り分け、過去の経験を検索して添える仕組みがある。版は v0.1.0。推論先に llama-server を選べるようにしたが、既定は Ollama のまま。
+- 次にやること: Ollama から llama-server への移行を進める (#220)。評価ツールの対応、実機での比較、既定の切り替えが残る。
+
 ## Architecture / アーキテクチャ
 
 ```text
