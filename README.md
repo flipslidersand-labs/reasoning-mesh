@@ -13,6 +13,17 @@ Routes engineering tasks to specialized LLM adapters, retrieves relevant past ex
 
 エンジニアリングタスクを専門の LLM アダプターへルーティングし、RAG で関連する過去の経験を取得しながら、CI の結果から継続的に学習します。
 
+## Status / 現状
+
+- Updated: 2026-12-27 / 更新日: 2026-12-27
+- Stage: the server and CLI are implemented for Ollama; the server can also use llama-server, but `llmo eval` cannot yet. Knowledge ingest from CI failed in the runs checked up to 2026-12-12. / 段階: サーバーと CLI は Ollama 向けに実装済み。サーバーは llama-server も選べるが、`llmo eval` は未対応。CI からの知識の取り込みは、2026-12-12 までの確かめた実行で失敗している
+- Next: find and fix the CI ingest failure, then add llama-server support to `llmo eval` (#220) / 次にやること: CI からの取り込みの失敗の原因を直し、`llmo eval` を llama-server に対応させる(#220)
+
+## Analysis / 分析
+
+- [Analysis](docs/analysis.md) (Japanese): guidelines for changes, assessment, and improvements / 改修の指針・観点別の評価・改善点
+- [Metrics](docs/metrics.csv): weekly commits, pull requests, and issues / 週ごとのコミット・PR・Issue など
+
 ## Architecture / アーキテクチャ
 
 ```text
