@@ -84,17 +84,57 @@ func ChunkCILog(ciLog string) []Chunk {
 }
 
 func inferTaskTypeFromPath(diffLine string) eval.TaskType {
-	lower := strings.ToLower(diffLine)
+	path := diffPath(diffLine)
+	words := pathWords(path)
 	switch {
-	case isTestPath(diffPath(diffLine)):
+	case isTestPath(path):
 		return eval.TaskTesting
-	case strings.Contains(lower, "arch") || strings.Contains(lower, "design"):
+	case hasAnyWord(words, "arch", "architecture", "design", "designs"):
 		return eval.TaskArchitecture
-	case strings.Contains(lower, "error") || strings.Contains(lower, "fix"):
+	case hasAnyWord(words, "error", "errors", "fix", "fixes", "fixed"):
 		return eval.TaskDebugging
 	default:
 		return eval.TaskImplementation
 	}
+}
+
+// pathWords splits path into lower-case words on non-alphanumeric characters
+// and CamelCase boundaries (FixBug.go -> fix, bug, go; prefix.go -> prefix, go).
+func pathWords(path string) []string {
+	var words []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	var prev rune
+	for _, r := range path {
+		isAlnum := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+		if !isAlnum {
+			flush()
+		} else {
+			if r >= 'A' && r <= 'Z' && ((prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')) {
+				flush()
+			}
+			cur = append(cur, r)
+		}
+		prev = r
+	}
+	flush()
+	return words
+}
+
+func hasAnyWord(words []string, targets ...string) bool {
+	for _, w := range words {
+		for _, t := range targets {
+			if w == t {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // diffPath extracts the path from a "diff --git" line (the second/b side).

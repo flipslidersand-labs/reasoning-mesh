@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/ollama"
+	"github.com/flipslidersand-labs/reasoning-mesh/internal/prompt"
 )
 
 // ollamaServer creates a test Ollama server that returns responses in sequence.
@@ -88,6 +89,20 @@ func TestRunner_NoRAG_BasicRun(t *testing.T) {
 	}
 	if r.Model != "stub-model" {
 		t.Errorf("model = %q, want stub-model", r.Model)
+	}
+}
+
+// eval prompts must stay byte-identical to the pre-#241 form so existing
+// baselines remain comparable.
+func TestBuildPrompt_NoRAG_IsStylePlusPrompt(t *testing.T) {
+	runner := NewRunnerWithRetrieverMap(nil, RetrieverMap{}, []string{"m"}, []Condition{CondNoRAG})
+	c := makeCase("c1", nil)
+	pr, err := runner.buildPrompt(context.Background(), c, CondNoRAG)
+	if err != nil {
+		t.Fatalf("buildPrompt: %v", err)
+	}
+	if want := prompt.ResponseStyle + c.Prompt; pr.Prompt != want {
+		t.Errorf("prompt = %q, want %q", pr.Prompt, want)
 	}
 }
 
@@ -534,5 +549,26 @@ func TestResult_TruncatedOmittedWhenFalse(t *testing.T) {
 	b, _ = json.Marshal(Summary{})
 	if strings.Contains(string(b), "truncated") {
 		t.Fatalf("truncated_count must be omitted: %s", b)
+	}
+}
+
+// #313: generation retries live in ollama.GenerateFull only. A persistently
+// failing server is called 3 times (not 12) and LatencyMS carries no backoff.
+func TestRunner_GenerateRetryIsSingleLayer(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"response": "", "done": true})
+	}))
+	defer srv.Close()
+
+	oc := ollama.New(srv.URL, 10).WithRetryBase(10 * time.Millisecond)
+	r := NewRunnerWithRetrieverMap(oc, nil, []string{"m"}, []Condition{CondNoRAG}).WithCooldown(0)
+	res := r.Run(context.Background(), []Case{makeCase("c1", nil)})
+	if len(res) != 1 || res[0].Error == "" {
+		t.Fatalf("want one errored result, got %+v", res)
+	}
+	if got := atomic.LoadInt32(&calls); got != 3 {
+		t.Errorf("server calls = %d, want 3", got)
 	}
 }

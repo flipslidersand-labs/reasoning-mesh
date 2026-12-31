@@ -1,0 +1,3 @@
+# betterleaks が作り物の値として無視する値の fingerprint(SHA-256)。テストの固定値だけを書く。
+# generic-api-key internal/router/router_test.go:174
+7d811269d13fd7df0fd2cb573cbd1b11679a1ae347c179b3daf22b12408604c4

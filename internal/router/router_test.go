@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/eval"
+	"github.com/flipslidersand-labs/reasoning-mesh/internal/prompt"
 	"github.com/flipslidersand-labs/reasoning-mesh/internal/router"
 )
 
@@ -120,6 +121,27 @@ func TestRouter_Generate(t *testing.T) {
 	}
 	if resp.Model != "stub" {
 		t.Errorf("got model %q, want %q", resp.Model, "stub")
+	}
+}
+
+// recordingAdapter captures the prompt it receives.
+type recordingAdapter struct{ got string }
+
+func (a *recordingAdapter) Name() string { return "rec" }
+func (a *recordingAdapter) Generate(_ context.Context, p string) (router.Response, error) {
+	a.got = p
+	return router.Response{Text: "ok", Model: "rec"}, nil
+}
+
+func TestRouter_Generate_PrependsResponseStyle(t *testing.T) {
+	rec := &recordingAdapter{}
+	r := mustNew(t, router.Config{Default: rec})
+
+	if _, err := r.Generate(context.Background(), eval.TaskDebugging, "fix this bug"); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if want := prompt.ResponseStyle + "fix this bug"; rec.got != want {
+		t.Errorf("adapter prompt = %q, want %q", rec.got, want)
 	}
 }
 

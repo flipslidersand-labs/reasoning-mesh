@@ -29,8 +29,9 @@ Write-Host "Registering $serviceName ..." -ForegroundColor Cyan
 
 # Use sc.exe to create the service pointing to ollama.exe serve
 # OLLAMA_HOST env var controls the listen address (default: 127.0.0.1:11434)
-# Set OLLAMA_HOST=0.0.0.0:11434 for LAN access
-$env:OLLAMA_HOST = "0.0.0.0:11434"
+# Set OLLAMA_HOST=0.0.0.0:11434 for LAN access.
+# A service does not inherit this shell's $env:, so the variable is written to
+# the service's own Environment (REG_MULTI_SZ) under HKLM below.
 
 New-Service `
     -Name $serviceName `
@@ -38,6 +39,9 @@ New-Service `
     -BinaryPathName "`"$ollamaExe`" serve" `
     -StartupType Automatic `
     -Description "Ollama local LLM inference server"
+
+$svcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
+Set-ItemProperty -Path $svcKey -Name Environment -Type MultiString -Value @("OLLAMA_HOST=0.0.0.0:11434")
 
 Start-Service $serviceName
 $svc = Get-Service $serviceName
@@ -51,6 +55,8 @@ if (-not $fwRule) {
         -Direction Inbound `
         -Protocol TCP `
         -LocalPort 11434 `
+        -RemoteAddress LocalSubnet `
+        -Profile Private `
         -Action Allow | Out-Null
     Write-Host "Firewall rule created for port 11434" -ForegroundColor Green
 }

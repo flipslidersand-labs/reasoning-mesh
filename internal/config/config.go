@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -19,39 +20,79 @@ const maxConfigSize = 1 << 20 // 1 MiB
 // envVarRe matches ${VAR} and ${VAR:-default} placeholders.
 var envVarRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}`)
 
-// expandEnv replaces ${VAR} occurrences in s with the corresponding OS environment
-// variable. ${VAR:-default} falls back to default when VAR is unset (use
-// ${VAR:-} to allow an empty value). Names of unset variables that have no
-// default are returned (never their values). Full-line YAML comments are left
-// untouched so documentation examples do not trigger errors.
-func expandEnv(s string) (string, []string) {
-	var missing []string
-	seen := map[string]bool{}
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
+// expandEnvString replaces ${VAR} occurrences in a single decoded string value
+// with the corresponding OS environment variable. ${VAR:-default} falls back to
+// default when VAR is unset (use ${VAR:-} to allow an empty value). Names of
+// unset variables that have no default are appended to *missing (never their
+// values) and the placeholder is left as is. Expansion runs on already-parsed
+// YAML values, so characters such as "#", "!", "~", quotes and backslashes in
+// a variable's value cannot change how the YAML is parsed.
+func expandEnvString(s string, missing *[]string) string {
+	return envVarRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := envVarRe.FindStringSubmatch(m)
+		if v, ok := os.LookupEnv(sub[1]); ok {
+			return v
 		}
-		lines[i] = envVarRe.ReplaceAllStringFunc(line, func(m string) string {
-			sub := envVarRe.FindStringSubmatch(m)
-			if v, ok := os.LookupEnv(sub[1]); ok {
-				return v
+		if sub[2] != "" {
+			return sub[3]
+		}
+		for _, n := range *missing {
+			if n == sub[1] {
+				return m
 			}
-			if sub[2] != "" {
-				return sub[3]
-			}
-			if !seen[sub[1]] {
-				seen[sub[1]] = true
-				missing = append(missing, sub[1])
-			}
-			return m
-		})
-	}
-	return strings.Join(lines, "\n"), missing
+		}
+		*missing = append(*missing, sub[1])
+		return m
+	})
 }
 
+// expandEnvNode walks the parsed YAML tree and expands ${VAR} in every scalar
+// (map keys included). A plain (unquoted, untagged) scalar whose expanded
+// value looks like a number or bool has its tag cleared so it is re-resolved:
+// ${PORT:-9000} then decodes into an int field. Everything else stays a
+// string, so values such as "~" or "null" are not turned into YAML nulls.
+func expandEnvNode(n *yaml.Node, missing *[]string) {
+	if n == nil {
+		return
+	}
+	if n.Kind == yaml.ScalarNode {
+		v := expandEnvString(n.Value, missing)
+		if v != n.Value {
+			n.Value = v
+			plain := n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle|yaml.TaggedStyle) == 0
+			if plain && looksScalarTyped(v) {
+				n.Tag = ""
+			}
+		}
+	}
+	for _, c := range n.Content {
+		expandEnvNode(c, missing)
+	}
+}
+
+func looksScalarTyped(v string) bool {
+	if v == "true" || v == "false" {
+		return true
+	}
+	if _, err := strconv.ParseInt(v, 0, 64); err == nil {
+		return true
+	}
+	_, err := strconv.ParseFloat(v, 64)
+	return err == nil
+}
+
+// LLM provider names for Config.Provider.
+const (
+	ProviderOllama   = "ollama"
+	ProviderLlamaCpp = "llamacpp"
+)
+
 type Config struct {
+	// Provider selects the LLM backend: "ollama" (default when empty) or
+	// "llamacpp". Ollama is scheduled for removal.
+	Provider string                 `yaml:"provider"`
 	Ollama   OllamaConfig           `yaml:"ollama"`
+	LlamaCpp LlamaCppConfig         `yaml:"llamacpp"`
 	Qdrant   QdrantConfig           `yaml:"qdrant"`
 	Embedder EmbedderConfig         `yaml:"embedder"`
 	Server   ServerConfig           `yaml:"server"`
@@ -65,6 +106,17 @@ type OllamaConfig struct {
 	// NumPredict caps generated tokens per /api/generate call.
 	// 0 = client default (ollama.DefaultNumPredict).
 	NumPredict int `yaml:"num_predict"`
+}
+
+// LlamaCppConfig configures llama-server (OpenAI-compatible API). One model
+// serves both the router and knowledge roles.
+type LlamaCppConfig struct {
+	Endpoint       string `yaml:"endpoint"`
+	Model          string `yaml:"model"`
+	TimeoutSeconds int    `yaml:"timeout_seconds"`
+	// MaxTokens caps generated tokens per request.
+	// 0 = client default (llamacpp.DefaultMaxTokens).
+	MaxTokens int `yaml:"max_tokens"`
 }
 
 type QdrantConfig struct {
@@ -98,17 +150,62 @@ type ServerConfig struct {
 // It keeps time.Duration(x)*time.Second from overflowing into a negative value.
 const MaxTimeoutSeconds = 86400
 
+// UsesLlamaCpp reports whether the LLM provider is llama-server. The default
+// (empty provider) is ollama.
+func (c *Config) UsesLlamaCpp() bool { return c.Provider == ProviderLlamaCpp }
+
+// validateProvider checks provider selection and the selected provider's
+// settings. Only the selected provider's section is required.
+func (c *Config) validateProvider() []string {
+	var errs []string
+	switch c.Provider {
+	case "", ProviderOllama:
+		if c.Ollama.Endpoint == "" {
+			errs = append(errs, "ollama.endpoint required")
+		}
+		if c.Ollama.TimeoutSeconds <= 0 {
+			errs = append(errs, "ollama.timeout_seconds must be > 0")
+		} else if c.Ollama.TimeoutSeconds > MaxTimeoutSeconds {
+			errs = append(errs, fmt.Sprintf("ollama.timeout_seconds must be <= %d", MaxTimeoutSeconds))
+		}
+		if c.Ollama.Models["router"] == "" {
+			errs = append(errs, "ollama.models.router required")
+		}
+		if c.Ollama.Models["knowledge"] == "" {
+			errs = append(errs, "ollama.models.knowledge required")
+		}
+	case ProviderLlamaCpp:
+		if c.LlamaCpp.Endpoint == "" {
+			errs = append(errs, "llamacpp.endpoint required")
+		}
+		if c.LlamaCpp.TimeoutSeconds <= 0 {
+			errs = append(errs, "llamacpp.timeout_seconds must be > 0")
+		} else if c.LlamaCpp.TimeoutSeconds > MaxTimeoutSeconds {
+			errs = append(errs, fmt.Sprintf("llamacpp.timeout_seconds must be <= %d", MaxTimeoutSeconds))
+		}
+		if c.LlamaCpp.Model == "" {
+			errs = append(errs, "llamacpp.model required")
+		}
+		if c.LlamaCpp.MaxTokens < 0 {
+			errs = append(errs, "llamacpp.max_tokens must be >= 0")
+		}
+	default:
+		errs = append(errs, fmt.Sprintf("provider must be %q or %q, got %q", ProviderOllama, ProviderLlamaCpp, c.Provider))
+	}
+	return errs
+}
+
+// LLMTimeoutSeconds returns the selected provider's request timeout.
+func (c *Config) LLMTimeoutSeconds() int {
+	if c.UsesLlamaCpp() {
+		return c.LlamaCpp.TimeoutSeconds
+	}
+	return c.Ollama.TimeoutSeconds
+}
+
 // Validate returns an error listing all missing or invalid required fields.
 func (c *Config) Validate() error {
-	var errs []string
-	if c.Ollama.Endpoint == "" {
-		errs = append(errs, "ollama.endpoint required")
-	}
-	if c.Ollama.TimeoutSeconds <= 0 {
-		errs = append(errs, "ollama.timeout_seconds must be > 0")
-	} else if c.Ollama.TimeoutSeconds > MaxTimeoutSeconds {
-		errs = append(errs, fmt.Sprintf("ollama.timeout_seconds must be <= %d", MaxTimeoutSeconds))
-	}
+	errs := c.validateProvider()
 	if c.Qdrant.TimeoutSeconds > MaxTimeoutSeconds {
 		errs = append(errs, fmt.Sprintf("qdrant.timeout_seconds must be <= %d", MaxTimeoutSeconds))
 	}
@@ -120,12 +217,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.Port == 0 {
 		errs = append(errs, "server.port required")
-	}
-	if c.Ollama.Models["router"] == "" {
-		errs = append(errs, "ollama.models.router required")
-	}
-	if c.Ollama.Models["knowledge"] == "" {
-		errs = append(errs, "ollama.models.knowledge required")
 	}
 	if c.Embedder.Dim <= 0 {
 		errs = append(errs, "embedder.dim must be > 0")
@@ -180,16 +271,25 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("config %s: file exceeds maximum allowed size of %d bytes", path, maxConfigSize)
 	}
 
-	// Expand ${ENV_VAR} placeholders before unmarshalling.
-	expanded, missing := expandEnv(string(data))
+	// Defaults first so an omitted or partial scorer: keeps the rest (#274).
+	cfg := Config{Scorer: knowledge.DefaultScorerConfig()}
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil, fmt.Errorf("config %s: parse: %w", path, err)
+	}
+
+	// Expand ${ENV_VAR} placeholders on parsed scalar nodes before decoding, so
+	// values containing YAML-special characters survive intact and numeric
+	// fields can take ${VAR}.
+	var missing []string
+	expandEnvNode(&root, &missing)
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("config %s: unset env var(s): %s", path, strings.Join(missing, ", "))
 	}
-
-	// Defaults first so an omitted or partial scorer: keeps the rest (#274).
-	cfg := Config{Scorer: knowledge.DefaultScorerConfig()}
-	if err := yaml.Unmarshal([]byte(expanded), &cfg); err != nil {
-		return nil, fmt.Errorf("config %s: parse: %w", path, err)
+	if root.Kind != 0 {
+		if err := root.Decode(&cfg); err != nil {
+			return nil, fmt.Errorf("config %s: parse: %w", path, err)
+		}
 	}
 	return &cfg, nil
 }

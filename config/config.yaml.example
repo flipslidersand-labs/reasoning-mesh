@@ -1,3 +1,15 @@
+# provider: LLM backend. "ollama" (default; scheduled for removal) or "llamacpp".
+# With "llamacpp" only the llamacpp section below is required (ollama section is ignored).
+# `llmo eval` still needs "ollama" for now.
+# provider: "ollama"
+
+# llama-server (OpenAI-compatible API). One model serves router and knowledge roles.
+# llamacpp:
+#   endpoint: "http://YOUR_HOST:8080"
+#   model: "YOUR_MODEL_NAME"   # must be listed by GET /v1/models
+#   timeout_seconds: 300       # 上限 86400(24時間)
+#   # max_tokens: 2048         # generation token cap (default 2048)
+
 ollama:
   endpoint: "http://YOUR_HOST:11434"
   timeout_seconds: 300  # 上限 86400(24時間)

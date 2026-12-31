@@ -53,11 +53,15 @@ type FeedbackHandler struct {
 }
 
 // NewFeedbackHandler creates a FeedbackHandler.
-// The token is read from LLMO_TRIGGER_TOKEN (the same token required for
-// POST /v1/trigger) so a single secret protects both write endpoints and
-// unauthenticated callers cannot poison knowledge scores via /v1/feedback.
+// The token is read from LLMO_FEEDBACK_TOKEN; when that is unset it falls back
+// to LLMO_TRIGGER_TOKEN (backward compatible with senders that still use the
+// trigger token). Unauthenticated callers cannot poison knowledge scores.
 func NewFeedbackHandler(updater *knowledge.ScoreUpdater, pending PendingLookup) *FeedbackHandler {
-	return &FeedbackHandler{updater: updater, pending: pending, token: os.Getenv("LLMO_TRIGGER_TOKEN")}
+	token := os.Getenv("LLMO_FEEDBACK_TOKEN")
+	if token == "" {
+		token = os.Getenv("LLMO_TRIGGER_TOKEN")
+	}
+	return &FeedbackHandler{updater: updater, pending: pending, token: token}
 }
 
 // ServeHTTP implements http.Handler.

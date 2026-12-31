@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func serve(resp GenerateResponse) *httptest.Server {
@@ -325,5 +326,53 @@ func TestGenerate_Non200PropagatesError(t *testing.T) {
 	}
 	if got != "" {
 		t.Errorf("got %q, want empty", got)
+	}
+}
+
+// #313: GenerateFull is the single retry layer. It stops after 3 attempts,
+// does not wait after the last one, and reports the successful attempt's
+// latency without the retry backoff.
+func TestGenerateFull_RetriesThreeTimesNoTrailingWait(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_ = json.NewEncoder(w).Encode(GenerateResponse{Response: "", Done: true})
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 10).WithRetryBase(200 * time.Millisecond)
+	start := time.Now()
+	if _, err := c.GenerateFull(context.Background(), "m", "p"); err == nil {
+		t.Fatal("expected error")
+	}
+	elapsed := time.Since(start)
+	if calls != 3 {
+		t.Errorf("calls = %d, want 3", calls)
+	}
+	// waits: 200ms + 400ms between attempts; a trailing 800ms would exceed 1s.
+	if elapsed < 600*time.Millisecond || elapsed > 1000*time.Millisecond {
+		t.Errorf("elapsed = %v, want ~600ms (no wait after the last attempt)", elapsed)
+	}
+}
+
+func TestGenerateFull_LatencyExcludesBackoff(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		resp := GenerateResponse{Done: true}
+		if calls == 3 {
+			resp.Response = "ok"
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 10).WithRetryBase(100 * time.Millisecond)
+	got, err := c.GenerateFull(context.Background(), "m", "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Latency <= 0 || got.Latency >= 100*time.Millisecond {
+		t.Errorf("Latency = %v, want only the last attempt (<100ms backoff)", got.Latency)
 	}
 }

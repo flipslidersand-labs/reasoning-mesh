@@ -19,6 +19,8 @@ type Client struct {
 	endpoint   string
 	http       *http.Client
 	numPredict int
+	// retryBase is the first backoff between GenerateFull attempts (doubles each retry).
+	retryBase time.Duration
 }
 
 func New(endpoint string, timeoutSec int) *Client {
@@ -26,6 +28,7 @@ func New(endpoint string, timeoutSec int) *Client {
 		endpoint:   endpoint,
 		http:       &http.Client{Timeout: time.Duration(timeoutSec) * time.Second},
 		numPredict: DefaultNumPredict,
+		retryBase:  5 * time.Second,
 	}
 }
 
@@ -33,6 +36,14 @@ func New(endpoint string, timeoutSec int) *Client {
 func (c *Client) WithNumPredict(n int) *Client {
 	if n > 0 {
 		c.numPredict = n
+	}
+	return c
+}
+
+// WithRetryBase overrides the first GenerateFull backoff (default 5s). d <= 0 keeps the default.
+func (c *Client) WithRetryBase(d time.Duration) *Client {
+	if d > 0 {
+		c.retryBase = d
 	}
 	return c
 }
@@ -56,6 +67,9 @@ type GenerateResponse struct {
 	PromptEvalCount int    `json:"prompt_eval_count"`
 	EvalCount       int    `json:"eval_count"`
 	TotalDurationNs int64  `json:"total_duration"`
+	// Latency is the wall time of the successful attempt only; it excludes
+	// retry backoff and failed attempts. Set by GenerateFull, never decoded.
+	Latency time.Duration `json:"-"`
 }
 
 // Truncated reports whether generation stopped at the num_predict cap
@@ -95,9 +109,11 @@ func isTransient(err error) bool {
 		strings.Contains(s, "empty response")
 }
 
+// GenerateFull is the single retry layer for generation: up to 3 attempts with
+// exponential backoff on transient errors, never waiting after the last attempt.
 func (c *Client) GenerateFull(ctx context.Context, model, prompt string) (*GenerateResponse, error) {
 	const maxRetries = 3
-	wait := 5 * time.Second
+	wait := c.retryBase
 	var lastErr error
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		if attempt > 0 {
@@ -109,8 +125,10 @@ func (c *Client) GenerateFull(ctx context.Context, model, prompt string) (*Gener
 			}
 			wait *= 2
 		}
+		start := time.Now()
 		result, err := c.generateOnce(ctx, model, prompt)
 		if err == nil {
+			result.Latency = time.Since(start)
 			return result, nil
 		}
 		lastErr = err
